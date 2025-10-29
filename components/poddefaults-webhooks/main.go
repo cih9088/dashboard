@@ -370,9 +370,22 @@ func mergeContainers(containers []corev1.Container, podDefaults []*settingsapi.P
 	mergedContainers := make([]corev1.Container, len(containers))
 	copy(mergedContainers, containers)
 
+	volumeMounts := mergedContainers[0].VolumeMounts
+	klog.Info(fmt.Sprintf("Found %d VolumeMount from %s", len(volumeMounts), mergedContainers[0].Name))
+
 	var errs []error
 
 	for _, pd := range podDefaults {
+		prefixes := []string{}
+		prefixesString, found := pd.Annotations[fmt.Sprintf("%s/auto-mount-prefix", annotationPrefix)]
+		if found {
+			err := json.Unmarshal([]byte(prefixesString), &prefixes)
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+		klog.Info(fmt.Sprintf("poddefault %s has mount prefixes %+v", pd.Name, prefixes))
+
 		pdContainers := pd.Spec.InitContainers
 		if isSidecar {
 			pdContainers = pd.Spec.Sidecars
@@ -380,6 +393,23 @@ func mergeContainers(containers []corev1.Container, podDefaults []*settingsapi.P
 		for _, v := range pdContainers {
 			found, ok := origContainers[v.Name]
 			if !ok {
+
+				for _, m := range volumeMounts {
+					volumeMountFound := false
+					for _, o := range v.VolumeMounts {
+						if o.Name == m.Name {
+							volumeMountFound = true
+						}
+					}
+					if !volumeMountFound {
+						for _, prefix := range prefixes {
+							if strings.HasPrefix(m.MountPath, prefix) {
+								v.VolumeMounts = append(v.VolumeMounts, m)
+							}
+						}
+					}
+				}
+
 				// if we don't already have it append it and continue
 				origContainers[v.Name] = v
 				mergedContainers = append(mergedContainers, v)
